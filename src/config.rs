@@ -794,6 +794,13 @@ impl Config {
             store = true;
         }
         if !id_valid {
+            #[cfg(windows)]
+            log::warn!(
+                "[MachineGuid] ID is invalid, generating new one pid={} enc_id_present={}",
+                std::process::id(),
+                !config.enc_id.is_empty(),
+            );
+            #[cfg(not(windows))]
             log::warn!("ID is invalid, generating new one");
             for _ in 0..3 {
                 if let Some(id) = Config::gen_id() {
@@ -886,6 +893,15 @@ impl Config {
         let (stored_id, encrypted, _) =
             decrypt_str_or_original(&config.enc_id, PASSWORD_ENC_VERSION);
         if !encrypted || stored_id != config.id {
+            #[cfg(windows)]
+            if !encrypted && !config.enc_id.is_empty() {
+                crate::throttled_log!(
+                    CONFIG_STORE_LOG_INTERVAL,
+                    warn,
+                    "[MachineGuid] replacing unreadable enc_id pid={}",
+                    std::process::id(),
+                );
+            }
             config.enc_id =
                 encrypt_str_or_original(&config.id, PASSWORD_ENC_VERSION, ENCRYPT_MAX_LEN);
         }
