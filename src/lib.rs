@@ -331,23 +331,27 @@ fn machine_uid_context() -> String {
 static CACHED_MACHINE_UID: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
 /// Prime the UUID cache without touching the key pair or loading the ID configuration.
+/// An empty value returns `Ok(false)`. Registry failures retain their Windows error code.
 #[cfg(windows)]
-pub fn try_cache_machine_uid() -> bool {
+pub fn try_cache_machine_uid() -> io::Result<bool> {
     if let Some(uid) = CACHED_MACHINE_UID.get() {
-        return !uid.is_empty();
+        return Ok(!uid.is_empty());
     }
     let id = match machine_uid::get() {
         Ok(id) => id,
         Err(e) => {
+            let e = match e.downcast::<io::Error>() {
+                Ok(err) => *err,
+                Err(err) => io::Error::other(err.to_string()),
+            };
             crate::throttled_log!(
                 time::Duration::from_secs(5),
                 warn,
                 "[MachineGuid] read failed {} caller=server_start os_error={:?} error={e}",
                 machine_uid_context(),
-                e.downcast_ref::<io::Error>()
-                    .and_then(io::Error::raw_os_error),
+                e.raw_os_error(),
             );
-            return false;
+            return Err(e);
         }
     };
     if id.is_empty() {
@@ -357,14 +361,14 @@ pub fn try_cache_machine_uid() -> bool {
             "[MachineGuid] read ok {} empty=true caller=server_start",
             machine_uid_context(),
         );
-        return false;
+        return Ok(false);
     }
     let uid = CACHED_MACHINE_UID.get_or_init(|| id.into_bytes());
     log::info!(
         "[MachineGuid] read ok {} empty=false caller=server_start",
         machine_uid_context(),
     );
-    !uid.is_empty()
+    Ok(!uid.is_empty())
 }
 
 /// Known cases where machine_uid::get() may fail:
