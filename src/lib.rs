@@ -312,6 +312,21 @@ pub fn get_exe_time() -> SystemTime {
     })
 }
 
+#[cfg(windows)]
+fn machine_uid_context() -> String {
+    use winapi::um::{
+        sysinfoapi::GetTickCount64,
+        winuser::{GetSystemMetrics, SM_SHUTTINGDOWN},
+    };
+
+    format!(
+        "pid={} uptime_ms={} session_ending={}",
+        std::process::id(),
+        unsafe { GetTickCount64() },
+        unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 },
+    )
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 static CACHED_MACHINE_UID: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 
@@ -332,27 +347,42 @@ pub fn try_cache_machine_uid() -> io::Result<bool> {
             crate::throttled_log!(
                 time::Duration::from_secs(5),
                 warn,
-                "Failed to get machine uid: {e}"
+                "[MachineGuid] read failed {} caller=server_start os_error={:?} error={e}",
+                machine_uid_context(),
+                e.raw_os_error(),
             );
             return Err(e);
         }
     };
     if id.is_empty() {
+        crate::throttled_log!(
+            time::Duration::from_secs(5),
+            warn,
+            "[MachineGuid] read ok {} empty=true caller=server_start",
+            machine_uid_context(),
+        );
         return Ok(false);
     }
     let uid = CACHED_MACHINE_UID.get_or_init(|| id.into_bytes());
+    log::info!(
+        "[MachineGuid] read ok {} empty=false caller=server_start",
+        machine_uid_context(),
+    );
     Ok(!uid.is_empty())
 }
 
 /// Known cases where machine_uid::get() may fail:
 /// - Windows shutdown: "The media is write protected. (os error 19)"
 /// - macOS (hard to reproduce, reproduced at login screen): "No matching IOPlatformUUID in `ioreg -rd1 -c IOPlatformExpertDevice` command"
+#[cfg_attr(windows, track_caller)]
 pub fn get_uuid() -> Vec<u8> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        #[cfg(not(windows))]
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // Throttle only applies to the fallback machine_uid::get() log below, not the Once::call_once retry logs.
+        #[cfg(not(windows))]
         static LOG_COUNT: AtomicUsize = AtomicUsize::new(0);
 
         // On macOS a brief retry can recover from a transient ioreg failure.
@@ -388,9 +418,26 @@ pub fn get_uuid() -> Vec<u8> {
             Ok(id) => {
                 let uid: Vec<u8> = id.into();
                 let _ = CACHED_MACHINE_UID.set(uid.clone());
+                #[cfg(windows)]
+                log::info!(
+                    "[MachineGuid] read ok {} empty={} caller={}",
+                    machine_uid_context(),
+                    uid.is_empty(),
+                    std::panic::Location::caller(),
+                );
                 return uid;
             }
             Err(e) => {
+                #[cfg(windows)]
+                crate::throttled_log!(
+                    time::Duration::from_secs(5),
+                    error,
+                    "[MachineGuid] read failed {} caller={} fallback=public_key os_error={:?} error={e}",
+                    machine_uid_context(),
+                    std::panic::Location::caller(),
+                    e.downcast_ref::<io::Error>().and_then(io::Error::raw_os_error),
+                );
+                #[cfg(not(windows))]
                 if LOG_COUNT
                     .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                         (count < 30).then_some(count + 1)

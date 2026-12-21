@@ -79,6 +79,9 @@ mac_address = "1.1"
 default_net = { git = "https://github.com/rustdesk-org/default_net" }
 machine-uid = { git = "https://github.com/rustdesk-org/machine-uid" }
 
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = ["sysinfoapi", "winuser"] }
+
 [build-dependencies]
 protobuf-codegen = { version = "3.7" }
 
